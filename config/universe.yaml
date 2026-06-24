@@ -1,0 +1,37 @@
+# NSE Banking universe — 12 tickers
+bank_nifty: "^NSEBANK"
+
+tier1_private:
+  - HDFCBANK
+  - ICICIBANK
+  - KOTAKBANK
+  - AXISBANK
+  - INDUSINDBK
+
+tier2_psu_midcap:
+  - SBIN
+  - BANKBARODA
+  - PNB
+  - FEDERALBNK
+  - IDFCFIRSTB
+  - AUBANK
+  - BANDHANBNK
+
+# Flat list used by scripts
+symbols:
+  - HDFCBANK
+  - ICICIBANK
+  - KOTAKBANK
+  - AXISBANK
+  - INDUSINDBK
+  - SBIN
+  - BANKBARODA
+  - PNB
+  - FEDERALBNK
+  - IDFCFIRSTB
+  - AUBANK
+  - BANDHANBNK
+
+auxiliary:
+  bank_nifty: "^NSEBANK"
+  nifty50: "^NSEI"

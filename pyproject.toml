@@ -1,0 +1,40 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "nse-statarb-banking"
+version = "0.1.0"
+description = "NSE Banking Pairs Trading Engine"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.24",
+    "pandas>=2.0",
+    "scipy>=1.14",
+    "statsmodels>=0.14",
+    "yfinance>=0.2",
+    "pyyaml>=6.0",
+    "matplotlib>=3.7",
+    "seaborn>=0.13",
+    "pytest>=7.4",
+    "pytest-cov>=4.1",
+    "pyarrow>=14.0",
+    "scikit-learn>=1.3",
+    "hmmlearn>=0.3",
+]
+
+[project.optional-dependencies]
+dev = ["ruff>=0.1", "mypy>=1.7"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/pairs_trading"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "-v --tb=short"
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"

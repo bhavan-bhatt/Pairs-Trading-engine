@@ -1,0 +1,26 @@
+# Strategy parameters
+cointegration:
+  p_threshold: 0.05
+  min_half_life: 5.0
+  max_half_life: 60.0
+  multiple_testing: "holm"  # holm | bonferroni | none
+  rolling_stability_window: 252
+
+kalman:
+  delta: 1.0e-4
+  R: 1.0e-3
+  use_mle: true
+
+signals:
+  entry_threshold: 2.0
+  exit_threshold: 0.5
+  stop_loss_z: 4.0
+  halflife_scale: 4.0
+  min_lookback: 10
+
+costs:
+  stt_delivery: 0.001
+  stt_intraday: 0.00025
+  exchange_fee: 0.0000345
+  gst: 0.18
+  slippage_bps: 5.0

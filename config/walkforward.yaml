@@ -1,0 +1,6 @@
+# Walk-forward fold definitions
+discovery_years: 4
+step_months: 6
+min_train_days: 504
+
+folds: []  # populated at runtime by walkforward.py
