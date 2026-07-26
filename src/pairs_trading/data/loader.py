@@ -138,8 +138,10 @@ def load_panel(
         panel = pd.read_parquet(panel_path)
         panel.index = pd.to_datetime(panel.index)
         available = [s for s in symbols if s in panel.columns]
-        if set(available) == set(symbols):
-            return panel[symbols]
+        missing = set(symbols) - set(available)
+        if missing:
+            raise DataIntegrityError(f"Panel missing symbols: {sorted(missing)}")
+        return panel[symbols]
 
     long_path = interim_dir / "ohlcv_long.parquet"
     if not long_path.exists():
@@ -151,13 +153,35 @@ def load_panel(
     panels: dict[str, pd.DataFrame] = {}
     for field in fields:
         wide = long_df.pivot(index="date", columns="symbol", values=field)
-        wide = wide[symbols].dropna(how="any")
+        wide = wide.reindex(columns=symbols)
         panels[field] = wide
 
     if len(fields) == 1:
         return panels[fields[0]]
 
     return pd.concat(panels, axis=1)
+
+
+def filter_symbols_by_coverage(
+    long_df: pd.DataFrame,
+    min_coverage: float = 0.85,
+    ref_start: str = "2018-01-01",
+) -> list[str]:
+    """Keep symbols with >= min_coverage of trading days since ref_start."""
+    long_df = long_df.copy()
+    long_df["date"] = pd.to_datetime(long_df["date"])
+    ref = pd.Timestamp(ref_start)
+    calendar = long_df.loc[long_df["date"] >= ref, "date"].drop_duplicates().sort_values()
+    n_cal = len(calendar)
+    if n_cal == 0:
+        return sorted(long_df["symbol"].unique())
+
+    kept = []
+    for sym, grp in long_df.groupby("symbol"):
+        present = grp.loc[grp["date"] >= ref, "date"].nunique()
+        if present / n_cal >= min_coverage:
+            kept.append(sym)
+    return sorted(kept)
 
 
 def fetch_bank_nifty(start: str, end: Optional[str], cache_dir: Path) -> pd.DataFrame:

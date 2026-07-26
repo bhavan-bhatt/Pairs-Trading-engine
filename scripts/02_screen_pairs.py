@@ -48,13 +48,28 @@ def main() -> None:
         max_half_life=coint_cfg["max_half_life"],
         p_threshold=coint_cfg["p_threshold"],
         multiple_testing=coint_cfg.get("multiple_testing", "holm"),
+        min_ic=coint_cfg.get("min_ic", 0.04),
+        min_trades_per_year=coint_cfg.get("min_expected_trades_per_year", 8.0),
+        min_ar1=strategy.get("signals", {}).get("min_spread_autocorr", 0.65),
+        entry_z=strategy.get("signals", {}).get("entry_threshold", 2.0),
+        exit_z=strategy.get("signals", {}).get("exit_threshold", 0.5),
+        fast=True,
     )
     results.to_parquet(processed_dir / "pair_screening.parquet", index=False)
 
     tradable = results[results["is_tradable"]]
     print(f"Tradable pairs: {len(tradable)}")
+    if "holm_reject" in results.columns:
+        holm_pass = results[results["holm_reject"]]
+    else:
+        holm_pass = results[results["eg_pvalue_adjusted"] < coint_cfg["p_threshold"]]
+    print(f"Holm-pass pairs: {len(holm_pass)}")
     if len(tradable) > 0:
-        print(tradable[["pair", "eg_pvalue_adjusted", "half_life_days", "hurst"]].head())
+        print(
+            tradable[
+                ["pair", "holm_pvalue", "ic", "expected_trades_per_year", "half_life_days", "hurst"]
+            ].head(10)
+        )
 
     # Heatmap of p-values
     symbols = list(panel.columns)

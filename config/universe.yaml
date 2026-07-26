@@ -1,4 +1,4 @@
-# NSE Banking universe — 12 tickers
+# NSE Financial sector universe — 22 tickers (banks + NBFCs + fin-services)
 bank_nifty: "^NSEBANK"
 
 tier1_private:
@@ -16,8 +16,20 @@ tier2_psu_midcap:
   - IDFCFIRSTB
   - AUBANK
   - BANDHANBNK
+  - CANBK
+  - UNIONBANK
+  - RBLBANK
 
-# Flat list used by scripts
+nbfc_financial:
+  - BAJFINANCE
+  - CHOLAFIN
+  - M&MFIN
+  - SHRIRAMFIN
+  - BAJAJFINSV
+  - LICHSGFIN
+  - PFC
+
+# Flat list used by scripts (22 symbols → 231 pair combinations)
 symbols:
   - HDFCBANK
   - ICICIBANK
@@ -31,6 +43,16 @@ symbols:
   - IDFCFIRSTB
   - AUBANK
   - BANDHANBNK
+  - CANBK
+  - UNIONBANK
+  - RBLBANK
+  - BAJFINANCE
+  - CHOLAFIN
+  - M&MFIN
+  - SHRIRAMFIN
+  - BAJAJFINSV
+  - LICHSGFIN
+  - PFC
 
 auxiliary:
   bank_nifty: "^NSEBANK"

@@ -3,19 +3,24 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Literal, Optional
+from typing import TYPE_CHECKING, Literal, Optional
 
 import numpy as np
 import pandas as pd
 
-from pairs_trading.execution.costs import IndianEquityCosts, _leg_cost
+from pairs_trading.execution.costs import (
+    IndianEquityCosts,
+    IndianFOCosts,
+    _leg_cost,
+    compute_fo_round_trip_cost,
+    compute_round_trip_cost,
+)
 from pairs_trading.execution.slippage import apply_execution_price, linear_slippage
 from pairs_trading.portfolio.risk import correlation_check, portfolio_drawdown_kill
-from pairs_trading.portfolio.sizing import (
-    fixed_notional_sizing,
-    shares_from_notional,
-    vol_target_sizing,
-)
+from pairs_trading.portfolio.sizing import compute_pair_notional, shares_from_notional
+
+if TYPE_CHECKING:
+    from pairs_trading.portfolio.regime_gate import RegimeGate
 
 
 @dataclass
@@ -36,6 +41,17 @@ class BacktestConfig:
     use_lookahead: bool = False  # intentional bug for demonstration
     is_intraday: bool = False
     position_stop_pct: float = 0.05
+    min_notional_frac: float = 0.08
+    max_notional_frac: float = 0.35
+    spread_pnl_mode: bool = True  # spread-diff PnL (standard for stat-arb)
+    min_holding_days: int = 3
+    pair_legs: int = 2  # round-trip cost multiplier for long+short legs
+    regime_gate: Optional["RegimeGate"] = None
+    regime_features: Optional[pd.DataFrame] = None
+    use_fo_costs: bool = False
+    fo_cost_model: IndianFOCosts = field(default_factory=IndianFOCosts)
+    lot_sizes: dict[str, int] = field(default_factory=dict)
+    roll_schedule: Optional[pd.DataFrame] = None
 
 
 @dataclass
@@ -60,6 +76,7 @@ class _OpenPosition:
     beta: float
     notional: float
     entry_cost: float
+    regime_filter_reason: Optional[str] = None
 
 
 def _get_exec_price(
@@ -79,6 +96,50 @@ def _get_exec_price(
     if pd.isna(px):
         px = prices_close.at[date, symbol]
     return apply_execution_price(float(px), side, slippage_bps)
+
+
+def _pair_entry_cost(
+    notional: float,
+    config: BacktestConfig,
+    y_sym: str,
+    x_sym: str,
+    half_trip: bool = True,
+) -> float:
+    """Transaction cost for opening or closing one pair (both legs)."""
+    if config.use_fo_costs:
+        lot_y = config.lot_sizes.get(y_sym, 1)
+        lot_x = config.lot_sizes.get(x_sym, 1)
+        n_y = max(int(notional / max(lot_y, 1)), 1)
+        n_x = max(int(notional / max(lot_x, 1)), 1)
+        fo_y = compute_fo_round_trip_cost(notional / 2, lot_y, n_y, config.fo_cost_model)
+        fo_x = compute_fo_round_trip_cost(notional / 2, lot_x, n_x, config.fo_cost_model)
+        total = fo_y["total"] + fo_x["total"]
+        return total / (1 if not half_trip else 2)
+
+    multiplier = max(config.pair_legs, 1)
+    base = compute_round_trip_cost(notional, config.cost_model) / (1 if not half_trip else 2)
+    return base * multiplier
+
+
+def _roll_cost_for_date(
+    date: pd.Timestamp,
+    config: BacktestConfig,
+    y_sym: str,
+    x_sym: str,
+) -> float:
+    """Deduct roll slippage when either leg rolls on `date`."""
+    if config.roll_schedule is None or config.roll_schedule.empty:
+        return 0.0
+    rs = config.roll_schedule
+    if date not in rs.index:
+        return 0.0
+    cost = 0.0
+    for sym in (y_sym, x_sym):
+        lot = config.lot_sizes.get(sym, 1)
+        col = f"{sym}_roll_cost"
+        if col in rs.columns and bool(rs.loc[date].get(f"{sym}_rolled", False)):
+            cost += abs(float(rs.loc[date, col])) * lot
+    return cost
 
 
 def _leg_slippage_bps(
@@ -125,13 +186,20 @@ def _open_pair_position(
     else:  # short spread: short y, long x
         legs = [("sell", y_sym, y_shares, y_notional), ("buy", x_sym, x_shares, x_notional)]
 
-    for side, sym, shares, leg_notional in legs:
-        slip = _leg_slippage_bps(shares, adv.get(sym, 1e7), config)
-        fill = _get_exec_price(
-            prices_open, prices_close, sym, date, side, slip, use_close=False
-        )
-        actual_notional = fill * shares
-        total_cost += _leg_cost(actual_notional, config.cost_model, side, config.is_intraday)
+    if config.use_fo_costs:
+        total_cost = _pair_entry_cost(notional, config, y_sym, x_sym, half_trip=True)
+    else:
+        for side, sym, shares, leg_notional in legs:
+            slip = _leg_slippage_bps(shares, adv.get(sym, 1e7), config)
+            fill = _get_exec_price(
+                prices_open, prices_close, sym, date, side, slip, use_close=False
+            )
+            actual_notional = fill * shares
+            total_cost += _leg_cost(
+                actual_notional, config.cost_model, side, config.is_intraday
+            )
+
+    total_cost += _roll_cost_for_date(date, config, y_sym, x_sym)
 
     pos = _OpenPosition(
         pair=pair,
@@ -144,6 +212,7 @@ def _open_pair_position(
         beta=beta,
         notional=notional,
         entry_cost=total_cost,
+        regime_filter_reason=None,
     )
     return pos, total_cost
 
@@ -176,8 +245,13 @@ def _close_pair_position(
 
     y_notional = y_exit * pos.y_shares
     x_notional = x_exit * pos.x_shares
-    exit_cost = _leg_cost(y_notional, config.cost_model, y_side, config.is_intraday)
-    exit_cost += _leg_cost(x_notional, config.cost_model, x_side, config.is_intraday)
+    if config.use_fo_costs:
+        exit_cost = _pair_entry_cost(pos.notional, config, pos.y_sym, pos.x_sym, half_trip=True)
+    else:
+        exit_cost = _leg_cost(y_notional, config.cost_model, y_side, config.is_intraday)
+        exit_cost += _leg_cost(x_notional, config.cost_model, x_side, config.is_intraday)
+
+    exit_cost += _roll_cost_for_date(date, config, pos.y_sym, pos.x_sym)
 
     if pos.direction == 1:
         gross = (y_exit - entry_y) * pos.y_shares + (entry_x - x_exit) * pos.x_shares
@@ -210,6 +284,7 @@ def run_backtest(
     pair_legs: Optional[dict[tuple[str, str], tuple[str, str]]] = None,
     prices_open: Optional[pd.DataFrame] = None,
     spread_returns: Optional[dict[tuple[str, str], pd.Series]] = None,
+    pair_spreads: Optional[dict[tuple[str, str], pd.Series]] = None,
     adv_shares: Optional[dict[str, float]] = None,
 ) -> BacktestResult:
     """
@@ -252,9 +327,9 @@ def run_backtest(
             gross, exit_cost = _close_pair_position(
                 pos, date, prices_open, prices_close, adv, config
             )
-            net = gross - pos.entry_cost - exit_cost
-            cash += net
-            pair_pnl[pair] = pair_pnl.get(pair, 0.0) + net
+            net = gross - exit_cost
+            cash += gross - exit_cost
+            pair_pnl[pair] = pair_pnl.get(pair, 0.0) + (gross - pos.entry_cost - exit_cost)
             trades.append(
                 {
                     "pair": pair,
@@ -263,8 +338,9 @@ def run_backtest(
                     "direction": pos.direction,
                     "gross_pnl": gross,
                     "costs": pos.entry_cost + exit_cost,
-                    "net_pnl": net,
+                    "net_pnl": gross - pos.entry_cost - exit_cost,
                     "notional": pos.notional,
+                    "regime_filter_reason": getattr(pos, "regime_filter_reason", "allowed"),
                 }
             )
         pending_exits.clear()
@@ -304,6 +380,7 @@ def run_backtest(
                         adv=adv,
                         config=config,
                     )
+                    pos.regime_filter_reason = entry.get("regime_filter_reason")
                 except (ValueError, KeyError):
                     continue
                 cash -= entry_cost
@@ -329,16 +406,37 @@ def run_backtest(
                         if pair not in pending_exits:
                             pending_exits.append(pair)
                 elif not halted and row.get("entry_signal"):
-                    n_active = max(len(open_positions) + len(pending_entries), 1)
-                    base_notional = fixed_notional_sizing(
-                        cash, n_active, config.leverage
-                    )
-                    if config.sizing_method == "vol_target" and spread_returns:
-                        sr = spread_returns.get(pair)
-                        if sr is not None:
-                            hist = sr.loc[:sig_date].iloc[-252:]
-                            scale = vol_target_sizing(hist, config.target_annual_vol)
-                            base_notional *= scale
+                    regime_reason = None
+                    if config.regime_gate is not None and config.regime_features is not None:
+                        if sig_date in config.regime_features.index:
+                            feat = config.regime_features.loc[sig_date]
+                        else:
+                            feat = config.regime_features.iloc[-1]
+                        allowed, regime_reason = config.regime_gate.is_entry_allowed(sig_date, feat)
+                        if not allowed:
+                            continue
+
+                    n_active = max(config.max_active_pairs, 1)
+                    spread_s = None
+                    if pair_spreads and pair in pair_spreads:
+                        spread_s = pair_spreads[pair]
+                    elif spread_returns and pair in spread_returns:
+                        spread_s = spread_returns[pair].cumsum()
+
+                    if spread_s is not None and sig_date in spread_s.index:
+                        notional = compute_pair_notional(
+                            capital_inr=config.initial_capital,
+                            n_pairs=n_active,
+                            spread=spread_s,
+                            as_of=sig_date,
+                            method=config.sizing_method,
+                            target_annual_vol=config.target_annual_vol,
+                            leverage=config.leverage,
+                            min_notional_frac=config.min_notional_frac,
+                            max_notional_frac=config.max_notional_frac,
+                        )
+                    else:
+                        notional = config.initial_capital * config.leverage / n_active
                     pending_entries.append(
                         {
                             "pair": pair,
@@ -346,7 +444,8 @@ def run_backtest(
                             "y_sym": y_sym,
                             "x_sym": x_sym,
                             "beta": beta,
-                            "notional": base_notional,
+                            "notional": notional,
+                            "regime_filter_reason": regime_reason or "allowed",
                         }
                     )
 

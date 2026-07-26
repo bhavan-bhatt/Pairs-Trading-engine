@@ -49,6 +49,7 @@ def generate_signals(
     entry_threshold: float = 2.0,
     exit_threshold: float = 0.5,
     stop_loss_z: float = 4.0,
+    entry_allow: pd.Series | None = None,
 ) -> pd.DataFrame:
     """
     Returns DataFrame with columns:
@@ -70,10 +71,13 @@ def generate_signals(
     exit_signals = []
     stop_signals = []
 
-    for z in zscore:
+    for dt, z in zscore.items():
         entry = False
         exit_sig = False
         stop = False
+        allow_entry = True
+        if entry_allow is not None and dt in entry_allow.index:
+            allow_entry = bool(entry_allow.loc[dt])
 
         if pd.isna(z):
             positions.append(position)
@@ -83,10 +87,10 @@ def generate_signals(
             continue
 
         if position == 0:
-            if z < -entry_threshold:
+            if allow_entry and z < -entry_threshold:
                 position = 1
                 entry = True
-            elif z > entry_threshold:
+            elif allow_entry and z > entry_threshold:
                 position = -1
                 entry = True
         elif position == 1:
@@ -117,4 +121,39 @@ def generate_signals(
             "stop_signal": stop_signals,
         },
         index=zscore.index,
+    )
+
+
+def apply_momentum_entry_filter(
+    signals: pd.DataFrame,
+    zscore: pd.Series,
+    momentum_days: int = 3,
+    entry_threshold: float = 2.0,
+    exit_threshold: float = 0.5,
+    stop_loss_z: float = 4.0,
+) -> pd.DataFrame:
+    """
+    Keep only entries where z-score momentum confirms mean reversion.
+    Long spread: z < 0 and z rising; Short spread: z > 0 and z falling.
+    """
+    z_mom = zscore.diff(momentum_days)
+    entry_allow = pd.Series(True, index=zscore.index)
+    for idx in zscore.index:
+        z = zscore.loc[idx]
+        if pd.isna(z) or abs(z) <= entry_threshold:
+            continue
+        mom = z_mom.loc[idx] if idx in z_mom.index else 0
+        if pd.isna(mom):
+            entry_allow.loc[idx] = False
+            continue
+        if z < -entry_threshold and not (z < 0 and mom > 0):
+            entry_allow.loc[idx] = False
+        elif z > entry_threshold and not (z > 0 and mom < 0):
+            entry_allow.loc[idx] = False
+    return generate_signals(
+        zscore,
+        entry_threshold=entry_threshold,
+        exit_threshold=exit_threshold,
+        stop_loss_z=stop_loss_z,
+        entry_allow=entry_allow,
     )

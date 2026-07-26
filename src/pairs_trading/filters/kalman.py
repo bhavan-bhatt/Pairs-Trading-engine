@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import warnings
+from dataclasses import dataclass, field
 from typing import Optional
 
 import numpy as np
@@ -17,6 +18,7 @@ class KalmanState:
     innovations: np.ndarray  # one-step prediction errors
     innovation_var: np.ndarray  # variance of innovations
     log_likelihood: float
+    reset_dates: list[pd.Timestamp] = field(default_factory=list)
 
 
 class KalmanHedgeRatio:
@@ -56,6 +58,8 @@ class KalmanHedgeRatio:
         x: np.ndarray,
         Q: np.ndarray,
         R: float,
+        reset_mask: Optional[np.ndarray] = None,
+        q_multiplier: Optional[np.ndarray] = None,
     ) -> KalmanState:
         n = len(y)
         beta = np.zeros((n, 2))
@@ -63,14 +67,23 @@ class KalmanHedgeRatio:
         innovations = np.zeros(n)
         innovation_var = np.zeros(n)
         log_likelihood = 0.0
+        reset_dates: list[pd.Timestamp] = []
 
         state = self.beta_0.copy()
         P = self.P_0.copy()
+        reset_mask = reset_mask if reset_mask is not None else np.zeros(n, dtype=bool)
+        q_multiplier = q_multiplier if q_multiplier is not None else np.ones(n)
 
         for t in range(n):
+            if reset_mask[t]:
+                state = self.beta_0.copy()
+                P = self.P_0.copy()
+
+            Q_t = Q * float(q_multiplier[t])
+
             # Predict
             state_pred = state
-            P_pred = P + Q
+            P_pred = P + Q_t
 
             H = np.array([x[t], 1.0])
             y_pred = H @ state_pred
@@ -95,6 +108,7 @@ class KalmanHedgeRatio:
             innovations=innovations,
             innovation_var=innovation_var,
             log_likelihood=float(log_likelihood),
+            reset_dates=reset_dates,
         )
 
     def fit(self, y: pd.Series, x: pd.Series) -> KalmanState:
@@ -174,6 +188,85 @@ class KalmanHedgeRatio:
         self._Q = q_val * np.eye(2)
         self.R = r_val
         return self._run_filter(y_arr, x_arr, self._Q, self.R)
+
+
+def preprocess_roll_adjusted_input(
+    y: pd.Series,
+    x: pd.Series,
+    y_rolls: pd.Series,
+    x_rolls: pd.Series,
+    sigma_threshold: float = 3.0,
+) -> tuple[pd.Series, pd.Series]:
+    """
+    Verify Panama-adjusted log-price series have no roll-day outliers.
+
+    On roll dates where |log-return| > sigma_threshold × rolling σ, emit a warning.
+    The Kalman filter is sensitive to these jumps — one bad roll causes β to spike.
+    """
+    aligned = pd.concat([y, x, y_rolls.astype(bool), x_rolls.astype(bool)], axis=1).dropna()
+    aligned.columns = ["y", "x", "y_roll", "x_roll"]
+    y_out = aligned["y"].copy()
+    x_out = aligned["x"].copy()
+
+    for col, roll_col, label in [("y", "y_roll", "y"), ("x", "x_roll", "x")]:
+        log_ret = aligned[col].diff()
+        roll_sigma = log_ret.rolling(63, min_periods=21).std()
+        roll_days = aligned.index[aligned[roll_col].astype(bool)]
+        for dt in roll_days:
+            if dt not in log_ret.index:
+                continue
+            ret = float(log_ret.loc[dt])
+            sig = float(roll_sigma.loc[dt]) if dt in roll_sigma.index else np.nan
+            if np.isfinite(sig) and sig > 0 and abs(ret) > sigma_threshold * sig:
+                warnings.warn(
+                    f"Roll-day outlier in {label} on {dt.date()}: "
+                    f"|return|={abs(ret):.4f} > {sigma_threshold}σ ({sig:.4f}). "
+                    "Check Panama adjustment.",
+                    stacklevel=2,
+                )
+
+    return y_out, x_out
+
+
+def fit_with_regime_awareness(
+    y: pd.Series,
+    x: pd.Series,
+    bocpd_change_probs: pd.Series,
+    reset_threshold: float = 0.50,
+    warmup_days: int = 30,
+    q_multiplier: float = 5.0,
+) -> KalmanState:
+    """
+    Regime-aware Kalman fit: reset state when BOCPD P(change) exceeds threshold.
+
+    After each reset, apply elevated process noise for `warmup_days` so β adapts
+    quickly to structural breaks (e.g. HDFC merger).
+    """
+    kf = KalmanHedgeRatio()
+    aligned = pd.concat([y, x], axis=1).dropna()
+    idx = aligned.index
+    y_arr = aligned.iloc[:, 0].values
+    x_arr = aligned.iloc[:, 1].values
+    n = len(y_arr)
+
+    cp = bocpd_change_probs.reindex(idx).ffill().fillna(0.0)
+    reset_mask = (cp >= reset_threshold).values
+
+    q_mult = np.ones(n)
+    reset_dates: list[pd.Timestamp] = []
+    warmup_remaining = 0
+
+    for t in range(n):
+        if reset_mask[t]:
+            reset_dates.append(pd.Timestamp(idx[t]))
+            warmup_remaining = warmup_days
+        if warmup_remaining > 0:
+            q_mult[t] = q_multiplier
+            warmup_remaining -= 1
+
+    state = kf._run_filter(y_arr, x_arr, kf._Q, kf.R, reset_mask=reset_mask, q_multiplier=q_mult)
+    state.reset_dates = reset_dates
+    return state
 
 
 def kalman_spread(y: pd.Series, x: pd.Series, state: KalmanState) -> pd.Series:

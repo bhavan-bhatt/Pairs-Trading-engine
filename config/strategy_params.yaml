@@ -1,26 +1,84 @@
-# Strategy parameters
+# Strategy parameters — F&O stat-arb v4
+data:
+  start_date: "2017-01-01"
+  end_date: "2026-01-01"
+  execution_mode: "futures"  # "cash" | "futures"
+
 cointegration:
   p_threshold: 0.05
   min_half_life: 5.0
-  max_half_life: 60.0
-  multiple_testing: "holm"  # holm | bonferroni | none
+  max_half_life: 200.0
+  multiple_testing: "holm"
+  min_ic: 0.04
+  min_expected_trades_per_year: 8
   rolling_stability_window: 252
+  min_stability_pass_rate: 0.40
+  use_rolling_stability_gate: false
 
 kalman:
   delta: 1.0e-4
   R: 1.0e-3
-  use_mle: true
+  use_mle: false
 
 signals:
   entry_threshold: 2.0
   exit_threshold: 0.5
   stop_loss_z: 4.0
   halflife_scale: 4.0
-  min_lookback: 10
+  min_lookback: 15
+  min_spread_autocorr: 0.65
+  min_train_sharpe: -10.0
+  use_momentum_filter: false
+  use_meta_filter: false
+  use_regime_filter: false
+  regime_vol_quantile: 0.85
+  meta_probability_threshold: 0.55
+  oos_max_half_life: 200.0
+
+filters:
+  use_bocpd: true
+  bocpd_hazard_rate: 0.004
+  bocpd_block_threshold: 0.50
+  bocpd_exit_threshold: 0.90
+  bocpd_blackout_days: 10
+  use_hmm_regime: true
+  hmm_n_states: 3
+  hmm_mean_reverting_state: 0
+  min_regime_prob_to_enter: 0.60
+  hmm_allowed_regimes: ["calm", "normal"]
+
+backtest:
+  initial_capital: 1000000
+  target_annual_vol: 0.12
+  min_notional_frac: 0.25
+  max_notional_frac: 0.65
+  max_active_pairs: 4
+  min_holding_days: 2
+  leverage: 2.0
+  use_share_engine: false
+  spread_pnl_mode: true
 
 costs:
+  model: "fo"
+  slippage_model: "linear"
+  slippage_k: 0.08
+  roll_cost_estimate_bps: 3.0
   stt_delivery: 0.001
   stt_intraday: 0.00025
   exchange_fee: 0.0000345
   gst: 0.18
-  slippage_bps: 5.0
+  slippage_bps: 2.0
+
+walkforward:
+  train_years: 3.0
+  test_months: 6.0
+  mode: "expanding"
+  min_train_trades: 15
+
+baseline:
+  sharpe: -7.65
+  total_return: -0.0017
+  max_drawdown: -0.0036
+  win_rate: 0.286
+  n_trades: 7
+  beta: -0.002

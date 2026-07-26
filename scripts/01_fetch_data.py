@@ -18,7 +18,9 @@ from pairs_trading.data.loader import (  # noqa: E402
     fetch_bank_nifty,
     fetch_ohlcv,
     fetch_risk_free_rate,
+    filter_symbols_by_coverage,
 )
+from pairs_trading.exceptions import DataIntegrityError  # noqa: E402
 
 
 def load_config() -> dict:
@@ -43,19 +45,37 @@ def main() -> None:
     end = cfg["data"].get("end")
     symbols = cfg["symbols"]
 
-    print(f"Fetching {len(symbols)} banking symbols from {start}...")
-    ohlcv = fetch_ohlcv(
-        symbols=symbols,
-        start=start,
-        end=end,
-        source=cfg["data"]["source"],
-        cache_dir=raw_dir,
-    )
+    print(f"Fetching {len(symbols)} financial symbols from {start}...")
+    frames = []
+    failed = []
+    for sym in symbols:
+        try:
+            df = fetch_ohlcv(
+                symbols=[sym],
+                start=start,
+                end=end,
+                source=cfg["data"]["source"],
+                cache_dir=raw_dir,
+            )
+            frames.append(df)
+        except DataIntegrityError as exc:
+            print(f"  skip {sym}: {exc}")
+            failed.append(sym)
+
+    if not frames:
+        raise SystemExit("No symbols fetched successfully")
+
+    ohlcv = pd.concat(frames, ignore_index=True)
     ohlcv.to_parquet(interim_dir / "ohlcv_long.parquet", index=False)
+
+    kept = filter_symbols_by_coverage(ohlcv, min_coverage=0.85, ref_start="2018-01-01")
+    if failed:
+        print(f"Dropped on fetch: {failed}")
+    print(f"Symbols with >=85% coverage since 2018: {len(kept)}")
 
     panel = ohlcv.pivot(index="date", columns="symbol", values="adj_close")
     panel.index = pd.to_datetime(panel.index)
-    panel = panel.dropna(how="any")
+    panel = panel[[s for s in kept if s in panel.columns]].sort_index()
     panel.to_parquet(interim_dir / "panel_adj_close.parquet")
 
     print(f"Panel shape: {panel.shape} (dates × symbols)")
